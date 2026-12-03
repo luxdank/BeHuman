@@ -1,0 +1,6 @@
+{
+  "name": "Ilha Voxel 3D",
+  "description": "Pequena ilha estilo Minecraft em 3D com mobs animados, água fluida, ciclo de iluminação e câmera suave em 60fps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

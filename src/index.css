@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-pixel: 'Silkscreen', 'JetBrains Mono', monospace;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-pixel {
+  font-family: var(--font-pixel);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Minecraft GUI crisp pixelated bevel & block shadow utilities (border-radius: 0) */
+.mc-panel {
+  background-color: #383838;
+  border-top: 3px solid #5c5c5c;
+  border-left: 3px solid #5c5c5c;
+  border-right: 3px solid #1b1b1b;
+  border-bottom: 3px solid #1b1b1b;
+  box-shadow: 4px 4px 0px #111111;
+}
+
+.mc-well {
+  background-color: #202020;
+  border-top: 3px solid #121212;
+  border-left: 3px solid #121212;
+  border-right: 3px solid #4d4d4d;
+  border-bottom: 3px solid #4d4d4d;
+}
+
+.mc-button {
+  border-top: 3px solid rgba(255, 255, 255, 0.3);
+  border-left: 3px solid rgba(255, 255, 255, 0.25);
+  border-right: 3px solid rgba(0, 0, 0, 0.45);
+  border-bottom: 3px solid rgba(0, 0, 0, 0.55);
+  box-shadow: 2px 2px 0px #111111;
+  transition: transform 90ms ease, filter 120ms ease;
+}
+
+.mc-button:hover {
+  filter: brightness(1.08);
+}
+
+.mc-button:active {
+  transform: translate(2px, 2px);
+  box-shadow: 0px 0px 0px #111111;
+}
+
+.mc-tooltip {
+  background-color: rgba(16, 0, 16, 0.96);
+  border: 2px solid #5000ff;
+  box-shadow:
+    inset 0 0 0 2px #28007f,
+    4px 4px 0px #090909;
+}
+
+@keyframes mcBlockReveal {
+  0% {
+    transform: scaleY(0);
+    opacity: 0.3;
+  }
+  25% {
+    transform: scaleY(0.25);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scaleY(0.5);
+    opacity: 0.85;
+  }
+  75% {
+    transform: scaleY(0.75);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.mc-bar-reveal {
+  transform-origin: bottom center;
+  animation: mcBlockReveal var(--reveal-duration, 1200ms) steps(12, end) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-bar-reveal {
+    animation: none;
+  }
+}
