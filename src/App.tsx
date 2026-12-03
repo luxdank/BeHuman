@@ -217,6 +217,14 @@ export default function App() {
     engineRef.current?.evolveAllMobs();
   }, []);
 
+  const handlePromoteLeader = useCallback(() => {
+    engineRef.current?.promoteSelectedMobToLeader();
+  }, []);
+
+  const handleGatherFamilies = useCallback(() => {
+    engineRef.current?.gatherFamilies();
+  }, []);
+
   const handleToggleStorm = useCallback(() => {
     setStormActive((prev) => {
       const next = !prev;
@@ -326,6 +334,8 @@ export default function App() {
         onEncourageBreeding={handleEncourageBreeding}
         onEvolveSelectedMob={handleEvolveSelectedMob}
         onEvolveAllMobs={handleEvolveAllMobs}
+        onPromoteLeader={handlePromoteLeader}
+        onGatherFamilies={handleGatherFamilies}
         onToggleStorm={handleToggleStorm}
         onTriggerLightning={handleTriggerLightning}
         onExtinguishFires={handleExtinguishFires}

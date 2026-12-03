@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Apple,
+  Award,
   Axe,
   BarChart3,
   Camera,
@@ -53,6 +54,7 @@ import {
   ROUTINE_LABELS,
   Season,
   SEASON_LABELS,
+  SOCIAL_ROLE_LABELS,
 } from '../voxel/ecoSimulation';
 import {
   CameraPreset,
@@ -102,6 +104,8 @@ interface IslandHUDProps {
   onEncourageBreeding: () => void;
   onEvolveSelectedMob: () => void;
   onEvolveAllMobs: () => void;
+  onPromoteLeader: () => void;
+  onGatherFamilies: () => void;
   onToggleStorm: () => void;
   onTriggerLightning: () => void;
   onExtinguishFires: () => void;
@@ -347,6 +351,8 @@ export function IslandHUD({
   onEncourageBreeding,
   onEvolveSelectedMob,
   onEvolveAllMobs,
+  onPromoteLeader,
+  onGatherFamilies,
   onToggleStorm,
   onTriggerLightning,
   onExtinguishFires,
@@ -442,6 +448,13 @@ export function IslandHUD({
                 ·
               </span>
               <span className="text-sky-300">{ecoMetrics.fishCount} peixes</span>
+              <span aria-hidden="true" className="mx-1.5 text-slate-600">
+                ·
+              </span>
+              <span className="text-amber-300">
+                {ecoMetrics.familyCount} famílias · {ecoMetrics.leaderCount} líderes · Coesão{' '}
+                {Math.round(ecoMetrics.societyCohesion)}%
+              </span>
               {totalShelters > 0 && (
                 <>
                   <span aria-hidden="true" className="mx-1.5 text-slate-600">
@@ -635,6 +648,50 @@ export function IslandHUD({
                     <span aria-hidden="true" className="text-slate-600">
                       ·
                     </span>
+                    <span
+                      className={
+                        selectedMob.socialRole === 'leader'
+                          ? 'font-semibold text-amber-300'
+                          : 'font-medium text-sky-200'
+                      }
+                    >
+                      {SOCIAL_ROLE_LABELS[selectedMob.socialRole]} · {selectedMob.familyName} (
+                      {selectedMob.familySize})
+                    </span>
+                    {selectedMob.partnerLabel && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <span className="text-pink-200">
+                          Par: {selectedMob.partnerLabel}
+                        </span>
+                      </>
+                    )}
+                    {selectedMob.childrenCount > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <span className="text-emerald-200">
+                          {selectedMob.childrenCount} filho
+                          {selectedMob.childrenCount > 1 ? 's' : ''}
+                        </span>
+                      </>
+                    )}
+                    {selectedMob.parentLabels.length > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <span className="text-slate-300">
+                          Pais: {selectedMob.parentLabels.join(' & ')}
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
                     <span className="text-slate-200">{selectedMob.mood}</span>
                     {selectedMob.isSheltered && (
                       <>
@@ -775,6 +832,25 @@ export function IslandHUD({
                       <Crown className="h-3 w-3" />
                       <span>
                         {selectedMob.level >= 3 ? 'Nível Máx.' : 'Evoluir'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onPromoteLeader}
+                      disabled={selectedMob.isBaby || selectedMob.socialRole === 'leader'}
+                      className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        selectedMob.socialRole === 'leader'
+                          ? 'bg-yellow-500/20 text-yellow-200 opacity-85'
+                          : selectedMob.isBaby
+                            ? 'bg-slate-800 text-slate-500 opacity-65'
+                            : 'bg-yellow-400 text-slate-950 hover:bg-yellow-300'
+                      }`}
+                    >
+                      <Award className="h-3 w-3" />
+                      <span>
+                        {selectedMob.socialRole === 'leader'
+                          ? 'Líder Atual'
+                          : 'Promover a Líder'}
                       </span>
                     </button>
                     <button
@@ -1230,6 +1306,14 @@ export function IslandHUD({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onGatherFamilies}
+                        className="flex items-center gap-1.5 rounded-lg border border-yellow-400/35 bg-yellow-500/15 px-2.5 py-1.5 text-xs font-semibold text-yellow-200 hover:bg-yellow-500/25 whitespace-nowrap"
+                      >
+                        <Users className="h-3.5 w-3.5" />
+                        <span>Reunir Famílias</span>
+                      </button>
                       <button
                         type="button"
                         onClick={onEvolveAllMobs}

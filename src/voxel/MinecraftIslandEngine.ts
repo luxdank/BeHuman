@@ -13,6 +13,7 @@ import {
   OreCounts,
   Season,
   SEASON_ORDER,
+  SocialRole,
   stepEcosystem,
 } from './ecoSimulation';
 import { buildMinecraftIsland, IslandSceneData } from './islandBuilder';
@@ -44,6 +45,13 @@ export interface SelectedMobInfo {
   wood: number;
   stone: number;
   personality?: HumanPersonality;
+  socialRole: SocialRole;
+  familyName: string;
+  familySize: number;
+  partnerLabel?: string;
+  parentLabels: string[];
+  childrenCount: number;
+  isManualLeader?: boolean;
 }
 
 export interface EngineCallbacks {
@@ -694,6 +702,12 @@ export class MinecraftIslandEngine {
         const gz = Math.round(hit.point.z);
         const res = this.island.expandAtWorldPoint(gx, gz);
         if (res.expanded) {
+          this.mobs.disperseAcrossIsland(
+            this.island.walkableCells,
+            this.island.maxLandRadius,
+            res.x,
+            res.z,
+          );
           this.emitBurst(res.x, res.y + 0.45, res.z, 0x4ade80, 14);
           voxelAudio.playBlockTap();
           this.ecoMetrics = {
@@ -723,6 +737,12 @@ export class MinecraftIslandEngine {
           this.emitBurst(res.x, res.y + 0.35, res.z, res.particleColor, 12);
           voxelAudio.playBlockTap();
           if (this.activeTool === 'expand') {
+            this.mobs.disperseAcrossIsland(
+              this.island.walkableCells,
+              this.island.maxLandRadius,
+              res.x,
+              res.z,
+            );
             this.ecoMetrics = {
               ...this.ecoMetrics,
               lastEvent: 'Costa da ilha expandida',
@@ -814,6 +834,16 @@ export class MinecraftIslandEngine {
   }
 
   private emitSelectedMob(actor: MobActor) {
+    const familySize = this.mobs.actors.filter(
+      (a) => a.familyId === actor.familyId,
+    ).length;
+    const partnerLabel = actor.partnerId
+      ? this.mobs.getActorById(actor.partnerId)?.label
+      : undefined;
+    const parentLabels = actor.parentIds
+      .map((pid) => this.mobs.getActorById(pid)?.label)
+      .filter((lbl): lbl is string => Boolean(lbl));
+
     this.callbacks.onSelectMob({
       id: actor.id,
       type: actor.type,
@@ -835,6 +865,13 @@ export class MinecraftIslandEngine {
       wood: actor.wood,
       stone: actor.stone,
       personality: actor.personality,
+      socialRole: actor.socialRole,
+      familyName: actor.familyName,
+      familySize,
+      partnerLabel,
+      parentLabels,
+      childrenCount: actor.childrenIds.length,
+      isManualLeader: actor.isManualLeader,
     });
   }
 
@@ -1101,6 +1138,7 @@ export class MinecraftIslandEngine {
     const res = this.island.expandIslandRing();
     if (res.expanded) {
       const r = res.newRadius;
+      this.mobs.disperseAcrossIsland(this.island.walkableCells, r);
       for (let i = 0; i < 6; i++) {
         const angle = (i / 6) * Math.PI * 2;
         this.emitBurst(Math.cos(angle) * r, 1.3, Math.sin(angle) * r, 0x4ade80, 8);
@@ -1148,6 +1186,40 @@ export class MinecraftIslandEngine {
     this.syncEcoImmediate();
   }
 
+  public promoteSelectedMobToLeader() {
+    if (!this.selectedMobId) return;
+    const actor = this.mobs.promoteToLeader(this.selectedMobId);
+    if (actor) {
+      this.emitBurst(actor.x, actor.y + 1.25, actor.z, 0xfacc15, 18);
+      voxelAudio.playEvolve();
+      this.ecoMetrics = {
+        ...this.ecoMetrics,
+        lastEvent: `${actor.label} agora lidera ${actor.familyName}`,
+      };
+      this.emitSelectedMob(actor);
+      this.syncEcoImmediate();
+    }
+  }
+
+  public gatherFamilies() {
+    this.mobs.gatherFamilies();
+    voxelAudio.playMobSound('human');
+    for (const a of this.mobs.actors) {
+      if (a.socialRole === 'leader') {
+        this.emitBurst(a.x, a.y + 1.2, a.z, 0xfacc15, 12);
+      }
+    }
+    this.ecoMetrics = {
+      ...this.ecoMetrics,
+      lastEvent: 'Famílias reunidas na ilha!',
+    };
+    if (this.selectedMobId) {
+      const a = this.mobs.getActorById(this.selectedMobId);
+      if (a) this.emitSelectedMob(a);
+    }
+    this.syncEcoImmediate();
+  }
+
   public spawnMob(
     type: MobType,
     personality?: HumanPersonality,
@@ -1158,9 +1230,11 @@ export class MinecraftIslandEngine {
     let z = 0;
 
     if (type === 'bee') {
-      x = 2 + (Math.random() - 0.5) * 2;
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 2 + Math.random() * Math.max(4, this.island.maxLandRadius * 0.65);
+      x = Math.cos(angle) * dist;
       y = 4.2 + Math.random() * 0.8;
-      z = 2 + (Math.random() - 0.5) * 2;
+      z = Math.sin(angle) * dist;
     } else if (type === 'frog' && this.island.pondCells.length > 0) {
       const c =
         this.island.pondCells[
@@ -1171,10 +1245,27 @@ export class MinecraftIslandEngine {
       z = c.z;
     } else {
       const cells = this.island.walkableCells;
-      const c = cells[Math.floor(Math.random() * cells.length)];
-      x = c.x;
-      y = c.y;
-      z = c.z;
+      let chosen = cells[Math.floor(Math.random() * cells.length)];
+      let bestSep = -1;
+      const tries = Math.min(18, cells.length);
+      for (let t = 0; t < tries; t++) {
+        const cand = cells[Math.floor(Math.random() * cells.length)];
+        if (!cand) continue;
+        let minSep = 20;
+        for (const a of this.mobs.actors) {
+          const ds = Math.hypot(a.x - cand.x, a.z - cand.z);
+          if (ds < minSep) minSep = ds;
+        }
+        if (minSep > bestSep) {
+          bestSep = minSep;
+          chosen = cand;
+        }
+      }
+      if (chosen) {
+        x = chosen.x;
+        y = chosen.y;
+        z = chosen.z;
+      }
     }
 
     const actor = this.mobs.spawnMob(type, x, y, z, { personality, gender });
@@ -1491,6 +1582,7 @@ export class MinecraftIslandEngine {
       this.island.firePositions,
       this.stormActive,
       this.season,
+      this.island.maxLandRadius,
       this.island.getSurfaceHeight,
       {
         onAutoEvolve: (evolvedActor) => {
@@ -1616,6 +1708,13 @@ export class MinecraftIslandEngine {
           if (this.selectedMobId === human.id) {
             this.emitSelectedMob(human);
           }
+        },
+        onSocietyEvent: (message) => {
+          this.ecoMetrics = {
+            ...this.ecoMetrics,
+            lastEvent: message,
+          };
+          this.syncEcoImmediate();
         },
       },
     );

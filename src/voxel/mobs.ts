@@ -5,6 +5,7 @@ import {
   HumanPersonality,
   MobRoutine,
   Season,
+  SocialRole,
 } from './ecoSimulation';
 import { ShelterSpot, WalkableCell } from './islandBuilder';
 import { createMobFaceTexture, VoxelTextureSet } from './textures';
@@ -29,6 +30,34 @@ export const MOB_LABELS: Record<MobType, string> = {
 };
 
 const MAX_POPULATION = 28;
+
+const HUMAN_CLAN_NAMES = [
+  'Clã Aurora',
+  'Clã Carvalho',
+  'Clã Rocha',
+  'Clã Brisa',
+  'Clã Estrela',
+  'Clã Horizonte',
+];
+
+const ANIMAL_HERD_NAMES: Record<MobType, string> = {
+  sheep: 'Rebanho Nuvem',
+  pig: 'Vara Lama',
+  cow: 'Manada Vale',
+  chicken: 'Bando Pena',
+  bee: 'Enxame Flor',
+  frog: 'Lagoa Viva',
+  human: 'Clã Aurora',
+};
+
+const FAMILY_COLORS = [
+  0x38bdf8,
+  0xfbbf24,
+  0x34d399,
+  0xf472b6,
+  0xa78bfa,
+  0xfb923c,
+];
 
 const PERSONALITY_COLORS: Record<
   HumanPersonality,
@@ -63,6 +92,7 @@ export interface MobUpdateCallbacks {
   onHuntCatch?: (hunter: MobActor, prey: MobActor) => void;
   onConflictClash?: (attacker: MobActor, rival: MobActor) => void;
   onHumanDiscover?: (human: MobActor) => void;
+  onSocietyEvent?: (message: string) => void;
 }
 
 export interface MobActor {
@@ -102,10 +132,23 @@ export interface MobActor {
   wood: number;
   stone: number;
   personality?: HumanPersonality;
+  // Society, Family & Leadership
+  familyId: string;
+  familyName: string;
+  familyColor: number;
+  socialRole: SocialRole;
+  partnerId?: string;
+  parentIds: string[];
+  childrenIds: string[];
+  leaderId?: string;
+  isManualLeader?: boolean;
+  socialCooldown: number;
   baseScale: number;
   evoTier2Mesh?: THREE.Object3D;
   evoTier3Mesh?: THREE.Object3D;
   evoAuraMesh?: THREE.Mesh;
+  leaderCrestMesh?: THREE.Object3D;
+  leaderRingMesh?: THREE.Mesh;
   needIndicatorMesh?: THREE.Mesh;
   // AI & kinematics
   routine: MobRoutine;
@@ -142,6 +185,8 @@ export class MobManager {
   private materials: THREE.Material[] = [];
   private textures: THREE.Texture[] = [];
   private idCounter = 0;
+  private familyCounter = 0;
+  private societyEvalTimer = 0;
 
   // Shared materials by mob part
   private shadowMat: THREE.MeshBasicMaterial;
@@ -150,6 +195,9 @@ export class MobManager {
   private tier2Mat: THREE.MeshStandardMaterial;
   private tier3Mat: THREE.MeshStandardMaterial;
   private auraRingMat: THREE.MeshBasicMaterial;
+  private leaderRingMat: THREE.MeshBasicMaterial;
+  private leaderHaloGeo: THREE.TorusGeometry;
+  private leaderRingGeo: THREE.RingGeometry;
   private tier2Geo: THREE.OctahedronGeometry;
   private tier3CrownGeo: THREE.BoxGeometry;
   private auraRingGeo: THREE.RingGeometry;
@@ -218,6 +266,20 @@ export class MobManager {
         color: 0x55ffaa,
         transparent: true,
         opacity: 0.52,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+
+    this.leaderHaloGeo = this.trackGeo(new THREE.TorusGeometry(0.24, 0.045, 6, 12));
+    this.leaderHaloGeo.rotateX(Math.PI / 2);
+    this.leaderRingGeo = this.trackGeo(new THREE.RingGeometry(0.64, 0.78, 20));
+    this.leaderRingGeo.rotateX(-Math.PI / 2);
+    this.leaderRingMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.68,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
@@ -392,43 +454,83 @@ export class MobManager {
     pondCells: WalkableCell[],
   ) {
     const pickCell = (idx: number) =>
-      walkableCells[(idx * 17 + 5) % walkableCells.length];
+      walkableCells[
+        Math.min(
+          walkableCells.length - 1,
+          Math.floor((((idx - 1) % 9) + 0.5) / 9 * walkableCells.length),
+        )
+      ];
 
     const c1 = pickCell(1);
-    const c2 = pickCell(4);
-    const c3 = pickCell(7);
-    const c4 = pickCell(10);
-    const c5 = pickCell(13);
-    const c6 = pickCell(16);
-    const c7 = pickCell(19);
-    const c8 = pickCell(22);
-    const c9 = pickCell(25);
+    const c2 = pickCell(2);
+    const c3 = pickCell(3);
+    const c4 = pickCell(4);
+    const c5 = pickCell(5);
+    const c6 = pickCell(6);
+    const c7 = pickCell(7);
+    const c8 = pickCell(8);
+    const c9 = pickCell(9);
 
-    this.spawnMob('sheep', c1.x, c1.y, c1.z);
-    this.spawnMob('sheep', c2.x, c2.y, c2.z);
-    this.spawnMob('pig', c3.x, c3.y, c3.z);
-    this.spawnMob('pig', c4.x, c4.y, c4.z);
+    const sheepA = this.spawnMob('sheep', c1.x, c1.y, c1.z);
+    const sheepB = this.spawnMob('sheep', c2.x, c2.y, c2.z, {
+      familyId: sheepA.familyId,
+      familyName: sheepA.familyName,
+      familyColor: sheepA.familyColor,
+    });
+    sheepA.partnerId = sheepB.id;
+    sheepB.partnerId = sheepA.id;
+
+    const pigA = this.spawnMob('pig', c3.x, c3.y, c3.z);
+    const pigB = this.spawnMob('pig', c4.x, c4.y, c4.z, {
+      familyId: pigA.familyId,
+      familyName: pigA.familyName,
+      familyColor: pigA.familyColor,
+    });
+    pigA.partnerId = pigB.id;
+    pigB.partnerId = pigA.id;
+
     this.spawnMob('cow', c5.x, c5.y, c5.z);
-    this.spawnMob('chicken', c6.x, c6.y, c6.z);
-    this.spawnMob('chicken', c7.x, c7.y, c7.z);
+    const chickenA = this.spawnMob('chicken', c6.x, c6.y, c6.z);
+    const chickenB = this.spawnMob('chicken', c7.x, c7.y, c7.z, {
+      familyId: chickenA.familyId,
+      familyName: chickenA.familyName,
+      familyColor: chickenA.familyColor,
+    });
+    chickenA.partnerId = chickenB.id;
+    chickenB.partnerId = chickenA.id;
 
-    // 2 Initial Humans (Male & Female) with constructive roles
-    this.spawnMob('human', c8.x, c8.y, c8.z, {
+    // 2 Founding Humans (Male & Female) forming Clã Aurora
+    const humanMale = this.spawnMob('human', c8.x, c8.y, c8.z, {
       personality: 'build',
       gender: 'male',
+      familyName: HUMAN_CLAN_NAMES[0],
+      familyColor: FAMILY_COLORS[1],
     });
-    this.spawnMob('human', c9.x, c9.y, c9.z, {
+    const humanFemale = this.spawnMob('human', c9.x, c9.y, c9.z, {
       personality: 'plant',
       gender: 'female',
+      familyId: humanMale.familyId,
+      familyName: humanMale.familyName,
+      familyColor: humanMale.familyColor,
     });
+    humanMale.partnerId = humanFemale.id;
+    humanFemale.partnerId = humanMale.id;
+    humanMale.socialRole = 'leader';
+    humanFemale.socialRole = 'parent';
 
     // 2 Bees buzzing near the cherry blossom tree (2, 4.5, 2)
-    this.spawnMob('bee', 2.4, 4.6, 2.2);
-    this.spawnMob('bee', 1.2, 4.2, 3.0);
+    const beeA = this.spawnMob('bee', 2.4, 4.6, 2.2);
+    this.spawnMob('bee', 1.2, 4.2, 3.0, {
+      familyId: beeA.familyId,
+      familyName: beeA.familyName,
+      familyColor: beeA.familyColor,
+    });
 
     // Frog near the spring pond
     const pCell = pondCells[0] ?? { x: 4.5, y: 3.85, z: -3.2 };
     this.spawnMob('frog', pCell.x, 3.88, pCell.z);
+
+    this.refreshSocietyHierarchy();
   }
 
   public spawnMob(
@@ -440,6 +542,11 @@ export class MobManager {
       isBaby?: boolean;
       personality?: HumanPersonality;
       gender?: HumanGender;
+      familyId?: string;
+      familyName?: string;
+      familyColor?: number;
+      parentIds?: string[];
+      socialRole?: SocialRole;
     },
   ): MobActor {
     const id = `${type}_${++this.idCounter}`;
@@ -1092,6 +1199,22 @@ export class MobManager {
     evoAuraMesh.visible = false;
     mobGroup.add(evoAuraMesh);
 
+    const leaderCrestMesh = new THREE.Group();
+    leaderCrestMesh.position.set(0, evoHeight + 0.14, 0);
+    const leaderHalo = new THREE.Mesh(this.leaderHaloGeo, this.tier3Mat);
+    leaderCrestMesh.add(leaderHalo);
+    const leaderGem = new THREE.Mesh(this.tier2Geo, this.tier3Mat);
+    leaderGem.scale.setScalar(0.62);
+    leaderGem.position.y = 0.08;
+    leaderCrestMesh.add(leaderGem);
+    leaderCrestMesh.visible = false;
+    mobGroup.add(leaderCrestMesh);
+
+    const leaderRingMesh = new THREE.Mesh(this.leaderRingGeo, this.leaderRingMat);
+    leaderRingMesh.position.y = type === 'bee' ? 0.022 : 0.04;
+    leaderRingMesh.visible = false;
+    mobGroup.add(leaderRingMesh);
+
     const needIndicatorMesh = new THREE.Mesh(this.needGeo, this.needHungryMat);
     needIndicatorMesh.position.set(0, evoHeight + 0.34, 0);
     needIndicatorMesh.visible = false;
@@ -1099,6 +1222,46 @@ export class MobManager {
 
     const isBaby = Boolean(options?.isBaby);
     const growthProgress = isBaby ? 0.58 : 1.0;
+
+    let assignedFamilyId = options?.familyId;
+    let assignedFamilyName = options?.familyName;
+    let assignedFamilyColor = options?.familyColor;
+
+    if (!assignedFamilyId) {
+      // Join an existing small family of the same species (< 4 members), or create a new clan/herd
+      const familySizes = new Map<string, { name: string; color: number; count: number }>();
+      for (const existing of this.actors) {
+        if (existing.type !== type) continue;
+        const entry = familySizes.get(existing.familyId);
+        if (entry) entry.count++;
+        else {
+          familySizes.set(existing.familyId, {
+            name: existing.familyName,
+            color: existing.familyColor,
+            count: 1,
+          });
+        }
+      }
+      for (const [fid, info] of familySizes.entries()) {
+        if (info.count < 4) {
+          assignedFamilyId = fid;
+          assignedFamilyName = info.name;
+          assignedFamilyColor = info.color;
+          break;
+        }
+      }
+      if (!assignedFamilyId) {
+        const fIdx = ++this.familyCounter;
+        assignedFamilyId = `fam_${type}_${fIdx}`;
+        assignedFamilyName =
+          options?.familyName ??
+          (type === 'human'
+            ? HUMAN_CLAN_NAMES[(fIdx - 1) % HUMAN_CLAN_NAMES.length]
+            : `${ANIMAL_HERD_NAMES[type]}${familySizes.size > 0 ? ` ${familySizes.size + 1}` : ''}`);
+        assignedFamilyColor =
+          options?.familyColor ?? FAMILY_COLORS[fIdx % FAMILY_COLORS.length];
+      }
+    }
 
     this.group.add(mobGroup);
     this.hitProxies.push(hitProxy);
@@ -1151,10 +1314,19 @@ export class MobManager {
       wood: type === 'human' && !isBaby ? 2 : 0,
       stone: type === 'human' && !isBaby ? 1 : 0,
       personality,
+      familyId: assignedFamilyId,
+      familyName: assignedFamilyName ?? ANIMAL_HERD_NAMES[type],
+      familyColor: assignedFamilyColor ?? FAMILY_COLORS[0],
+      socialRole: options?.socialRole ?? (isBaby ? 'child' : 'member'),
+      parentIds: options?.parentIds ? [...options.parentIds] : [],
+      childrenIds: [],
+      socialCooldown: 2 + Math.random() * 3,
       baseScale: 1,
       evoTier2Mesh,
       evoTier3Mesh,
       evoAuraMesh,
+      leaderCrestMesh,
+      leaderRingMesh,
       needIndicatorMesh,
       routine:
         type === 'human'
@@ -1187,6 +1359,9 @@ export class MobManager {
 
     mobGroup.scale.setScalar(actor.baseScale * actor.growthProgress);
     this.actors.push(actor);
+    if (!options?.socialRole) {
+      this.refreshSocietyHierarchy();
+    }
     return actor;
   }
 
@@ -1198,6 +1373,19 @@ export class MobManager {
     const proxyIdx = this.hitProxies.indexOf(actor.hitProxy);
     if (proxyIdx !== -1) this.hitProxies.splice(proxyIdx, 1);
     this.actors.splice(idx, 1);
+
+    // Clean up family references on surviving members
+    for (const other of this.actors) {
+      if (other.partnerId === mobId) other.partnerId = undefined;
+      if (other.leaderId === mobId) other.leaderId = undefined;
+      if (other.childrenIds.length > 0) {
+        other.childrenIds = other.childrenIds.filter((cid) => cid !== mobId);
+      }
+      if (other.parentIds.length > 0) {
+        other.parentIds = other.parentIds.filter((pid) => pid !== mobId);
+      }
+    }
+    this.refreshSocietyHierarchy();
     return true;
   }
 
@@ -1270,6 +1458,15 @@ export class MobManager {
     parentA.mood = 'Teve filhote!';
     parentB.mood = 'Teve filhote!';
 
+    // Bond parents into the same family if they weren't already paired
+    if (!parentA.partnerId && !parentB.partnerId) {
+      parentA.partnerId = parentB.id;
+      parentB.partnerId = parentA.id;
+      parentB.familyId = parentA.familyId;
+      parentB.familyName = parentA.familyName;
+      parentB.familyColor = parentA.familyColor;
+    }
+
     const midX = (parentA.x + parentB.x) * 0.5 + (Math.random() - 0.5) * 0.4;
     const midY = (parentA.y + parentB.y) * 0.5;
     const midZ = (parentA.z + parentB.z) * 0.5 + (Math.random() - 0.5) * 0.4;
@@ -1292,12 +1489,129 @@ export class MobManager {
       isBaby: true,
       personality: inheritedPersonality,
       gender: childGender,
+      familyId: parentA.familyId,
+      familyName: parentA.familyName,
+      familyColor: parentA.familyColor,
+      parentIds: [parentA.id, parentB.id],
+      socialRole: 'child',
     });
+    parentA.childrenIds.push(baby.id);
+    parentB.childrenIds.push(baby.id);
     baby.hopVelY = 3.5;
     this.grantMobXp(parentA.id, 18);
     this.grantMobXp(parentB.id, 18);
+    this.refreshSocietyHierarchy();
     onBreed?.(parentA, baby);
     return baby;
+  }
+
+  public refreshSocietyHierarchy(onSocietyEvent?: (message: string) => void) {
+    const byType = new Map<MobType, MobActor[]>();
+    for (const a of this.actors) {
+      const list = byType.get(a.type);
+      if (list) list.push(a);
+      else byType.set(a.type, [a]);
+    }
+
+    for (const [type, list] of byType.entries()) {
+      const adults = list.filter((m) => !m.isBaby);
+      let chosenLeader: MobActor | null = null;
+
+      // Humans always elect a leader if >= 1 adult; animals elect a herd leader when >= 2 members or level >= 2 or manual
+      const eligibleForLeadership =
+        type === 'human'
+          ? adults.length >= 1
+          : list.length >= 2 || adults.some((a) => a.isManualLeader || a.level >= 2);
+
+      if (eligibleForLeadership && adults.length > 0) {
+        const manual = adults.find((a) => a.isManualLeader);
+        if (manual) {
+          chosenLeader = manual;
+        } else {
+          let bestScore = -Infinity;
+          for (const a of adults) {
+            const score =
+              a.level * 40 +
+              a.xp * 0.35 +
+              a.age * 0.12 +
+              (a.wood + a.stone) * 2.2 +
+              a.childrenIds.length * 10 +
+              (a.personality === 'build' || a.personality === 'discover' ? 12 : 0) -
+              (a.personality === 'conflict' ? 20 : 0);
+            if (score > bestScore) {
+              bestScore = score;
+              chosenLeader = a;
+            }
+          }
+        }
+      }
+
+      const prevLeader = list.find((a) => a.socialRole === 'leader');
+      if (chosenLeader && prevLeader && prevLeader.id !== chosenLeader.id) {
+        onSocietyEvent?.(
+          `${chosenLeader.label} assumiu a liderança (${chosenLeader.familyName})`,
+        );
+      }
+
+      for (const m of list) {
+        m.leaderId = chosenLeader?.id;
+        if (m.isBaby) {
+          m.socialRole = 'child';
+        } else if (chosenLeader && m.id === chosenLeader.id) {
+          m.socialRole = 'leader';
+        } else if (m.partnerId || m.childrenIds.length > 0) {
+          m.socialRole = 'parent';
+        } else {
+          m.socialRole = 'member';
+        }
+
+        const isLeader = m.socialRole === 'leader';
+        if (m.leaderCrestMesh) m.leaderCrestMesh.visible = isLeader;
+        if (m.leaderRingMesh) m.leaderRingMesh.visible = isLeader;
+      }
+    }
+  }
+
+  public promoteToLeader(mobId: string): MobActor | undefined {
+    const actor = this.actors.find((a) => a.id === mobId);
+    if (!actor || actor.isBaby) return undefined;
+    for (const a of this.actors) {
+      if (a.type === actor.type) {
+        a.isManualLeader = a.id === actor.id;
+      }
+    }
+    actor.hopVelY = 3.8;
+    actor.excitedTimer = 1.6;
+    actor.happiness = Math.min(100, actor.happiness + 20);
+    actor.mood = 'Coroado(a) Líder!';
+    this.refreshSocietyHierarchy();
+    return actor;
+  }
+
+  public gatherFamilies(): number {
+    let moved = 0;
+    for (const a of this.actors) {
+      const anchor =
+        (a.socialRole !== 'leader' && a.leaderId
+          ? this.getActorById(a.leaderId)
+          : undefined) ??
+        (a.partnerId ? this.getActorById(a.partnerId) : undefined);
+      if (anchor && anchor.id !== a.id) {
+        const angle = (moved * 1.4) % (Math.PI * 2);
+        a.targetX = anchor.x + Math.cos(angle) * 1.6;
+        a.targetZ = anchor.z + Math.sin(angle) * 1.6;
+        a.idleTimer = 0;
+        a.hopVelY = 2.4;
+        a.happiness = Math.min(100, a.happiness + 10);
+        a.mood = 'Reunido em família!';
+        moved++;
+      } else if (a.socialRole === 'leader') {
+        a.hopVelY = 3.0;
+        a.excitedTimer = 1.2;
+        a.mood = 'Chamando a sociedade!';
+      }
+    }
+    return moved;
   }
 
   public encourageBreeding(
@@ -1505,6 +1819,159 @@ export class MobManager {
     return best ? { cell: best, dist: Math.sqrt(bestDistSq) } : null;
   }
 
+  private findDispersedCell(
+    actor: MobActor,
+    pool: WalkableCell[],
+    options: {
+      minDist?: number;
+      maxDist?: number;
+      islandRadius: number;
+      firePositions: THREE.Vector3[];
+      torchPositions?: THREE.Vector3[];
+      preferNearTorch?: boolean;
+      preferOuter?: boolean;
+      maxCenterRadius?: number;
+      avoidShelters?: ShelterSpot[];
+    },
+  ): WalkableCell | undefined {
+    if (pool.length === 0) return undefined;
+    const minDist = options.minDist ?? 1.5;
+    const maxDist = options.maxDist ?? Math.max(8, options.islandRadius * 1.9);
+    let bestCell: WalkableCell | undefined;
+    let bestScore = -Infinity;
+
+    const samples = Math.min(28, pool.length);
+    for (let s = 0; s < samples; s++) {
+      const candidate = pool[Math.floor(Math.random() * pool.length)];
+      if (!candidate) continue;
+
+      const d = Math.hypot(candidate.x - actor.x, candidate.z - actor.z);
+      if (d < minDist || d > maxDist) {
+        if (s < samples - 6) continue;
+      }
+
+      // Skip huge vertical cliffs if candidate isn't reachable on same/adjacent elevation band
+      if (Math.abs(candidate.y - actor.y) > 2.4 && s < samples - 4) continue;
+
+      const nearFire = options.firePositions.some(
+        (fp) => Math.hypot(fp.x - candidate.x, fp.z - candidate.z) < 2.8,
+      );
+      if (nearFire) continue;
+
+      if (
+        options.avoidShelters &&
+        options.avoidShelters.some(
+          (sh) => Math.hypot(sh.x - candidate.x, sh.z - candidate.z) < 3.2,
+        )
+      ) {
+        continue;
+      }
+
+      if (options.maxCenterRadius !== undefined) {
+        if (Math.hypot(candidate.x, candidate.z) > options.maxCenterRadius && s < samples - 5) {
+          continue;
+        }
+      }
+
+      // Measure crowding against other mobs and their current targets
+      let nearestPeer = 10;
+      for (let p = 0; p < this.actors.length; p++) {
+        const peer = this.actors[p];
+        if (peer === actor || peer.type === 'bee') continue;
+        const dPos = Math.hypot(peer.x - candidate.x, peer.z - candidate.z);
+        const dTgt = Math.hypot(peer.targetX - candidate.x, peer.targetZ - candidate.z);
+        const dMin = Math.min(dPos, dTgt);
+        if (dMin < nearestPeer) nearestPeer = dMin;
+      }
+
+      let score = Math.min(7.5, nearestPeer) * 2.4;
+      if (nearestPeer < 2.2) score -= 8;
+
+      if (options.preferOuter) {
+        const radialRatio =
+          Math.hypot(candidate.x, candidate.z) / Math.max(8, options.islandRadius);
+        score += radialRatio * 5.2;
+      } else {
+        score += Math.min(1.2, d / Math.max(6, options.islandRadius)) * 1.4;
+      }
+
+      if (options.preferNearTorch && options.torchPositions && options.torchPositions.length > 0) {
+        const nearTorch = options.torchPositions.some(
+          (tp) => Math.hypot(tp.x - candidate.x, tp.z - candidate.z) < 4.8,
+        );
+        if (nearTorch) score += 6.0;
+      }
+
+      score += Math.random() * 2.2;
+      if (score > bestScore) {
+        bestScore = score;
+        bestCell = candidate;
+      }
+    }
+
+    return bestCell ?? pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  public disperseAcrossIsland(
+    walkableCells: WalkableCell[],
+    islandRadius: number,
+    focusX?: number,
+    focusZ?: number,
+  ) {
+    if (walkableCells.length === 0) return;
+    const outerThreshold = Math.max(8.5, islandRadius - 4.2);
+    const outerCells = walkableCells.filter(
+      (c) => Math.hypot(c.x, c.z) >= outerThreshold,
+    );
+    const nearFocusCells =
+      focusX !== undefined && focusZ !== undefined
+        ? walkableCells.filter((c) => Math.hypot(c.x - focusX, c.z - focusZ) <= 5.5)
+        : [];
+
+    const assigned: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i < this.actors.length; i++) {
+      const m = this.actors[i];
+      if (m.type === 'bee') {
+        m.orbitPhase = (i * 1.9) % (Math.PI * 2);
+        continue;
+      }
+      if (m.isBaby) continue;
+
+      const useFocus = nearFocusCells.length > 0 && i % 3 === 0;
+      const useOuter = !useFocus && outerCells.length > 0 && i % 2 === 0;
+      const pool = useFocus
+        ? nearFocusCells
+        : useOuter
+          ? outerCells
+          : walkableCells;
+
+      let best: WalkableCell | undefined;
+      let bestScore = -Infinity;
+      const tries = Math.min(20, pool.length);
+      for (let t = 0; t < tries; t++) {
+        const cand = pool[Math.floor(Math.random() * pool.length)];
+        if (!cand) continue;
+        let minSep = 12;
+        for (const pt of assigned) {
+          const ds = Math.hypot(pt.x - cand.x, pt.z - cand.z);
+          if (ds < minSep) minSep = ds;
+        }
+        const score = Math.min(6, minSep) * 2.5 + Math.random() * 1.5;
+        if (score > bestScore) {
+          bestScore = score;
+          best = cand;
+        }
+      }
+
+      if (best) {
+        assigned.push({ x: best.x, z: best.z });
+        m.targetX = best.x + (Math.random() - 0.5) * 0.4;
+        m.targetZ = best.z + (Math.random() - 0.5) * 0.4;
+        m.idleTimer = 0;
+      }
+    }
+  }
+
   public update(
     dt: number,
     elapsed: number,
@@ -1522,6 +1989,7 @@ export class MobManager {
     firePositions: THREE.Vector3[],
     stormActive: boolean,
     season: Season,
+    islandRadius: number,
     getSurfaceHeight: (x: number, z: number) => number,
     callbacks?: MobUpdateCallbacks,
   ) {
@@ -1539,6 +2007,13 @@ export class MobManager {
     const thirstThreshold = season === 'summer' ? 58 : 46;
     const hungerThreshold =
       season === 'autumn' ? 64 : season === 'winter' ? 58 : 50;
+
+    // Evaluate dynamic leadership & family roles every ~1.5s
+    this.societyEvalTimer += clampedDt;
+    if (this.societyEvalTimer >= 1.5) {
+      this.societyEvalTimer = 0;
+      this.refreshSocietyHierarchy(callbacks?.onSocietyEvent);
+    }
 
     // Count species for smart hunting balance
     const speciesCount: Record<string, number> = {};
@@ -1559,6 +2034,9 @@ export class MobManager {
       }
       if (m.actionCooldown > 0) {
         m.actionCooldown = Math.max(0, m.actionCooldown - clampedDt);
+      }
+      if (m.socialCooldown > 0) {
+        m.socialCooldown = Math.max(0, m.socialCooldown - clampedDt);
       }
       m.age += clampedDt;
       m.isFishingNow = false;
@@ -1586,6 +2064,7 @@ export class MobManager {
         m.growthProgress = Math.min(1.0, m.growthProgress + clampedDt * 0.024);
         if (m.growthProgress >= 1.0) {
           m.isBaby = false;
+          m.socialRole = m.partnerId || m.childrenIds.length > 0 ? 'parent' : 'member';
           m.mood = 'Cresceu!';
         }
       }
@@ -1596,7 +2075,7 @@ export class MobManager {
         );
       }
 
-      // Spin evolution crest/crown gently when evolved
+      // Spin evolution crest/crown & leader halo gently
       if (m.evoTier2Mesh && m.evoTier2Mesh.visible) {
         m.evoTier2Mesh.rotation.y = elapsed * 2.2 + i;
       }
@@ -1606,6 +2085,100 @@ export class MobManager {
       if (m.evoAuraMesh && m.evoAuraMesh.visible) {
         const pulse = 1 + Math.sin(elapsed * 4 + i) * 0.08;
         m.evoAuraMesh.scale.setScalar(pulse);
+      }
+      if (m.leaderCrestMesh && m.leaderCrestMesh.visible) {
+        m.leaderCrestMesh.rotation.y = elapsed * 1.9 + i;
+        m.leaderCrestMesh.position.y =
+          (m.type === 'human' ? 1.82 : m.type === 'cow' ? 1.48 : 1.32) +
+          Math.sin(elapsed * 3 + i) * 0.04;
+      }
+      if (m.leaderRingMesh && m.leaderRingMesh.visible) {
+        const lPulse = 1 + Math.sin(elapsed * 3.2 + i) * 0.06;
+        m.leaderRingMesh.scale.setScalar(lPulse);
+      }
+
+      // Leader Aura Check & Cooperative Society Interactions (Parental Care, Clan Sharing, Mediation)
+      const speciesLeader =
+        m.leaderId && m.leaderId !== m.id ? this.getActorById(m.leaderId) : undefined;
+      const nearLeaderAura = Boolean(
+        m.socialRole === 'leader' ||
+          (speciesLeader && Math.hypot(speciesLeader.x - m.x, speciesLeader.z - m.z) <= 4.8),
+      );
+
+      if (!m.isBaby && m.socialCooldown <= 0) {
+        // 1. Parental Care & Family Food Sharing
+        if (m.energy > 72 && (m.childrenIds.length > 0 || m.partnerId)) {
+          for (let c = 0; c < this.actors.length; c++) {
+            const kin = this.actors[c];
+            if (
+              kin.id !== m.id &&
+              kin.familyId === m.familyId &&
+              kin.energy < 52 &&
+              Math.hypot(kin.x - m.x, kin.z - m.z) <= 2.6
+            ) {
+              m.energy = Math.max(45, m.energy - 10);
+              kin.energy = Math.min(100, kin.energy + 24);
+              kin.happiness = Math.min(100, kin.happiness + 14);
+              m.happiness = Math.min(100, m.happiness + 10);
+              kin.hopVelY = 2.4;
+              m.hopVelY = 2.0;
+              m.mood = 'Cuidando da família';
+              kin.mood = 'Alimentado pela família';
+              m.socialCooldown = 7.5;
+              break;
+            }
+          }
+        }
+
+        // 2. Human Society Cooperation (Resource Sharing to Builders & Leader Mediation)
+        if (m.type === 'human' && m.socialCooldown <= 0) {
+          for (let h = 0; h < this.actors.length; h++) {
+            const fellow = this.actors[h];
+            if (fellow.id === m.id || fellow.type !== 'human' || fellow.isBaby) continue;
+            const hd = Math.hypot(fellow.x - m.x, fellow.z - m.z);
+            if (hd > 3.2) continue;
+
+            // Share wood/stone with a fellow builder
+            if (fellow.personality === 'build' && (m.wood > 1 || m.stone > 0)) {
+              if (fellow.wood < 4 && m.wood > 0) {
+                m.wood -= 1;
+                fellow.wood += 1;
+                m.mood = 'Apoio da família';
+                fellow.happiness = Math.min(100, fellow.happiness + 8);
+                m.socialCooldown = 6.5;
+                break;
+              } else if (fellow.stone < 2 && m.stone > 0) {
+                m.stone -= 1;
+                fellow.stone += 1;
+                m.mood = 'Apoio da família';
+                fellow.happiness = Math.min(100, fellow.happiness + 8);
+                m.socialCooldown = 6.5;
+                break;
+              }
+            }
+
+            // Peaceful Leader mediates nearby conflict human
+            if (
+              m.socialRole === 'leader' &&
+              m.personality !== 'conflict' &&
+              fellow.personality === 'conflict'
+            ) {
+              fellow.actionCooldown = 14.0;
+              fellow.happiness = Math.min(100, fellow.happiness + 18);
+              fellow.mood = 'Acalmado pelo Líder';
+              m.mood = 'Mediando conflito';
+              m.hopVelY = 2.4;
+              if (m.level >= 2 && Math.random() < 0.45) {
+                this.setHumanPersonality(fellow.id, 'discover', false);
+                callbacks?.onSocietyEvent?.(
+                  `Líder ${m.label} pacificou ${fellow.label}!`,
+                );
+              }
+              m.socialCooldown = 10.0;
+              break;
+            }
+          }
+        }
       }
 
       // Survival Drain: Energy & Hydration (weather & shelter sensitive)
@@ -1734,7 +2307,7 @@ export class MobManager {
         continue;
       }
 
-      // Passive XP progression gated by basic survival & happiness
+      // Passive XP progression gated by basic survival, happiness & leader aura
       if (m.level < 3 && m.energy >= 25 && m.hydration >= 25) {
         const xpRate =
           m.routine === 'graze' || m.routine === 'guard' ? 2.4 : 1.5;
@@ -1742,9 +2315,11 @@ export class MobManager {
           season === 'spring' && (m.type === 'bee' || m.routine === 'graze')
             ? 1.25
             : 1.0;
+        const leaderXpBoost = nearLeaderAura ? 1.25 : 1.0;
         const harmonyBoost =
           (stormActive ? 1.25 : 1.0) *
           seasonXpBoost *
+          leaderXpBoost *
           (m.energy > 65 && m.hydration > 65 && m.happiness > 70 ? 1.3 : 1.0);
         m.xp += clampedDt * xpRate * harmonyBoost;
         if (m.xp >= m.maxXp) {
@@ -1844,10 +2419,39 @@ export class MobManager {
                   : 'Voando';
           m.orbitPhase = (m.orbitPhase ?? 0) + clampedDt * speedMult;
           const t = m.orbitPhase;
-          const centerX = m.routine === 'guard' ? -4.5 : 2.0;
-          const centerZ = m.routine === 'guard' ? -4.5 : 2.0;
-          const radiusX = stormActive ? 1.5 : m.routine === 'roam' ? 6.2 : m.routine === 'rest' ? 1.4 : 3.2;
-          const radiusZ = stormActive ? 1.3 : m.routine === 'roam' ? 5.2 : m.routine === 'rest' ? 1.2 : 2.2;
+          const flowerAnchor =
+            flowerCells.length > 0
+              ? flowerCells[(i * 11 + 3) % flowerCells.length]
+              : undefined;
+          const centerX =
+            m.routine === 'guard'
+              ? -Math.max(4.5, islandRadius * 0.35)
+              : flowerAnchor
+                ? flowerAnchor.x * 0.55
+                : (i % 2 === 0 ? 1 : -1) * Math.max(2.0, islandRadius * 0.28);
+          const centerZ =
+            m.routine === 'guard'
+              ? -Math.max(4.5, islandRadius * 0.35)
+              : flowerAnchor
+                ? flowerAnchor.z * 0.55
+                : (i % 3 === 0 ? -1 : 1) * Math.max(2.0, islandRadius * 0.25);
+          const spreadFactor = Math.max(1.0, islandRadius / 11);
+          const radiusX =
+            (stormActive
+              ? 1.5
+              : m.routine === 'roam'
+                ? 6.4
+                : m.routine === 'rest'
+                  ? 1.4
+                  : 4.2) * spreadFactor;
+          const radiusZ =
+            (stormActive
+              ? 1.3
+              : m.routine === 'roam'
+                ? 5.6
+                : m.routine === 'rest'
+                  ? 1.2
+                  : 3.4) * spreadFactor;
 
           desiredX = centerX + Math.sin(t) * radiusX;
           desiredZ = centerZ + Math.sin(t * 2) * radiusZ;
@@ -1938,8 +2542,9 @@ export class MobManager {
         }
       }
 
-      // Survival Happiness Update (includes Shelter bonus vs Bad Weather penalty)
+      // Survival Happiness Update (includes Shelter & Leader/Family aura vs Bad Weather)
       const safetyBonus = hasFireThreat || hasHumanThreat ? 0 : 14;
+      const socialMoraleBonus = nearLeaderAura ? 5 : 0;
       const weatherSafetyAdj = activeShelter
         ? activeShelter.kind === 'house'
           ? 12
@@ -1951,7 +2556,11 @@ export class MobManager {
         0,
         Math.min(
           100,
-          m.energy * 0.41 + m.hydration * 0.41 + safetyBonus + weatherSafetyAdj,
+          m.energy * 0.4 +
+            m.hydration * 0.4 +
+            safetyBonus +
+            socialMoraleBonus +
+            weatherSafetyAdj,
         ),
       );
       m.happiness = THREE.MathUtils.damp(m.happiness, targetHappiness, 1.8, clampedDt);
@@ -2040,10 +2649,20 @@ export class MobManager {
               targetStructure === 'house'
                 ? 'Construindo Pequena Casa'
                 : 'Construindo Cerca de Abrigo';
+            const tooCloseToShelterHere = shelters.some(
+              (sh) => Math.hypot(sh.x - m.x, sh.z - m.z) < 3.0,
+            );
             const buildSpot = this.findNearestCell(m.x, m.z, walkableCells);
-            if (m.actionCooldown <= 0 && buildSpot && buildSpot.dist <= 2.6) {
+            let builtHere = false;
+            if (
+              !tooCloseToShelterHere &&
+              m.actionCooldown <= 0 &&
+              buildSpot &&
+              buildSpot.dist <= 2.6
+            ) {
               const built = callbacks?.onHumanBuild?.(m, targetStructure) ?? false;
-              m.actionCooldown = built ? 12.0 : 3.5;
+              builtHere = built;
+              m.actionCooldown = built ? 12.0 : 2.0;
               if (built) {
                 m.wood = Math.max(0, m.wood - needWood);
                 m.stone = Math.max(0, m.stone - needStone);
@@ -2058,19 +2677,32 @@ export class MobManager {
                 if (res?.evolved) callbacks?.onAutoEvolve?.(m);
               }
             }
+            if (!builtHere && Math.hypot(m.targetX - m.x, m.targetZ - m.z) < 0.6) {
+              const nextSite = this.findDispersedCell(m, walkableCells, {
+                minDist: 3.5,
+                maxDist: islandRadius * 1.8,
+                islandRadius,
+                firePositions,
+                preferOuter: islandRadius > 12 || shelters.length >= 2,
+                avoidShelters: shelters,
+              });
+              if (nextSite) {
+                m.targetX = nextSite.x;
+                m.targetZ = nextSite.z;
+                m.idleTimer = 0;
+              }
+            }
           }
         } else if (m.personality === 'plant') {
           performingHumanAction = true;
           m.mood = 'Plantando na ilha';
-          const plantSpot = this.findNearestCell(
-            m.x,
-            m.z,
-            plantableCells.length > 0 ? plantableCells : walkableCells,
-          );
+          const plantPool =
+            plantableCells.length > 0 ? plantableCells : walkableCells;
+          const plantSpot = this.findNearestCell(m.x, m.z, plantPool);
           if (plantSpot) {
             if (plantSpot.dist <= 2.25 && m.actionCooldown <= 0) {
               const planted = callbacks?.onHumanPlant?.(m) ?? false;
-              m.actionCooldown = planted ? 11.5 : 4.0;
+              m.actionCooldown = planted ? 11.5 : 3.0;
               if (planted) {
                 m.hopVelY = 2.5;
                 m.excitedTimer = 0.85;
@@ -2079,21 +2711,41 @@ export class MobManager {
                 const res = this.grantMobXp(m.id, 22);
                 if (res?.evolved) callbacks?.onAutoEvolve?.(m);
               }
-            } else if (
-              Math.hypot(m.targetX - plantSpot.cell.x, m.targetZ - plantSpot.cell.z) > 1.8
-            ) {
-              m.targetX = plantSpot.cell.x;
-              m.targetZ = plantSpot.cell.z;
-              m.idleTimer = 0;
+              // Move toward a new uncrowded spot across the island after planting
+              const nextPlot = this.findDispersedCell(m, plantPool, {
+                minDist: 3.5,
+                maxDist: islandRadius * 1.8,
+                islandRadius,
+                firePositions,
+                preferOuter: islandRadius > 12,
+              });
+              if (nextPlot) {
+                m.targetX = nextPlot.x;
+                m.targetZ = nextPlot.z;
+                m.idleTimer = 0;
+              }
+            } else if (Math.hypot(m.targetX - m.x, m.targetZ - m.z) < 0.5) {
+              const nextPlot =
+                islandRadius > 12 && Math.random() < 0.55
+                  ? this.findDispersedCell(m, plantPool, {
+                      minDist: 3.2,
+                      maxDist: islandRadius * 1.8,
+                      islandRadius,
+                      firePositions,
+                      preferOuter: true,
+                    })
+                  : plantSpot.cell;
+              if (nextPlot) {
+                m.targetX = nextPlot.x;
+                m.targetZ = nextPlot.z;
+                m.idleTimer = 0;
+              }
             }
           }
         } else if (m.personality === 'fish') {
           performingHumanAction = true;
-          const fishSpot = this.findNearestCell(
-            m.x,
-            m.z,
-            shoreCells.length > 0 ? shoreCells : pondCells,
-          );
+          const shorePool = shoreCells.length > 0 ? shoreCells : pondCells;
+          const fishSpot = this.findNearestCell(m.x, m.z, shorePool);
           if (fishSpot) {
             if (fishSpot.dist <= 1.85) {
               m.isFishingNow = true;
@@ -2117,11 +2769,17 @@ export class MobManager {
               }
             } else {
               m.mood = 'Indo pescar na costa';
-              if (
-                Math.hypot(m.targetX - fishSpot.cell.x, m.targetZ - fishSpot.cell.z) > 1.4
-              ) {
-                m.targetX = fishSpot.cell.x;
-                m.targetZ = fishSpot.cell.z;
+              if (Math.hypot(m.targetX - m.x, m.targetZ - m.z) < 0.6) {
+                const spreadShore = this.findDispersedCell(m, shorePool, {
+                  minDist: 1.5,
+                  maxDist: islandRadius * 2.2,
+                  islandRadius,
+                  firePositions,
+                  preferOuter: true,
+                });
+                const chosenShore = spreadShore ?? fishSpot.cell;
+                m.targetX = chosenShore.x;
+                m.targetZ = chosenShore.z;
                 m.idleTimer = 0;
               }
             }
@@ -2264,6 +2922,41 @@ export class MobManager {
         }
       }
 
+      // Family & Herd Cohesion Targets
+      const parentAnchor =
+        m.isBaby && m.parentIds.length > 0
+          ? this.getActorById(m.parentIds[0]) ?? this.getActorById(m.parentIds[1] ?? '')
+          : undefined;
+      const familyAnchor =
+        parentAnchor ??
+        (m.socialRole !== 'leader' && speciesLeader ? speciesLeader : undefined) ??
+        (m.partnerId ? this.getActorById(m.partnerId) : undefined);
+
+      const followingParent = Boolean(
+        m.isBaby &&
+          parentAnchor &&
+          !hasFireThreat &&
+          !hasHumanThreat &&
+          !seekingWater &&
+          !seekingFood &&
+          !seekingShelter &&
+          Math.hypot(parentAnchor.x - m.x, parentAnchor.z - m.z) > 2.6,
+      );
+      const maxHerdSpread = Math.max(13.5, islandRadius * 1.18);
+      const rallyingToHerd = Boolean(
+        !followingParent &&
+          !performingHumanAction &&
+          !matePartner &&
+          !hasFireThreat &&
+          !hasHumanThreat &&
+          !seekingWater &&
+          !seekingFood &&
+          !seekingShelter &&
+          familyAnchor &&
+          m.routine !== 'roam' &&
+          Math.hypot(familyAnchor.x - m.x, familyAnchor.z - m.z) > maxHerdSpread,
+      );
+
       if (hasFireThreat || hasHumanThreat) {
         m.mood = hasFireThreat ? 'Fugindo do fogo!' : threatReason;
         const fleeDx = m.x - threatX;
@@ -2313,9 +3006,11 @@ export class MobManager {
               : 'Protegido na cerca!';
         } else {
           m.mood =
-            nearestShelter.kind === 'house'
-              ? 'Correndo para a casa!'
-              : 'Buscando abrigo na cerca!';
+            m.socialRole === 'leader'
+              ? 'Guiando ao abrigo!'
+              : nearestShelter.kind === 'house'
+                ? 'Correndo para a casa!'
+                : 'Buscando abrigo na cerca!';
           const angleOffset = (i * 1.35) % (Math.PI * 2);
           const standRadius = nearestShelter.kind === 'house' ? 1.55 : 0.75;
           const shelterTargetX =
@@ -2335,6 +3030,20 @@ export class MobManager {
           m.targetZ = matePartner.z;
           m.idleTimer = 0;
         }
+      } else if (followingParent && parentAnchor) {
+        m.mood = m.type === 'human' ? 'Com os pais' : 'Seguindo os pais';
+        if (Math.hypot(m.targetX - parentAnchor.x, m.targetZ - parentAnchor.z) > 1.4) {
+          m.targetX = parentAnchor.x + Math.cos(i) * 0.9;
+          m.targetZ = parentAnchor.z + Math.sin(i) * 0.9;
+          m.idleTimer = 0;
+        }
+      } else if (rallyingToHerd && familyAnchor) {
+        m.mood = m.type === 'human' ? `Com ${m.familyName}` : `Em ${m.familyName}`;
+        if (Math.hypot(m.targetX - familyAnchor.x, m.targetZ - familyAnchor.z) > 5.2) {
+          m.targetX = familyAnchor.x + Math.cos(i * 1.7) * 4.2;
+          m.targetZ = familyAnchor.z + Math.sin(i * 1.7) * 4.2;
+          m.idleTimer = 0;
+        }
       } else if (performingHumanAction) {
         // Mood already updated by human personality branch
       } else if (m.isBaby) {
@@ -2348,6 +3057,8 @@ export class MobManager {
         m.mood = 'Aquecendo na tocha';
       } else if (m.type === 'frog' && stormActive && season !== 'winter') {
         m.mood = 'Curtindo a chuva';
+      } else if (m.socialRole === 'leader' && m.routine === 'guard') {
+        m.mood = 'Protegendo a sociedade';
       } else if (m.routine === 'graze') {
         m.mood =
           m.type === 'human'
@@ -2410,6 +3121,11 @@ export class MobManager {
       } else if (distSq < 0.05) {
         m.idleTimer -= clampedDt;
         if (m.idleTimer <= 0) {
+          const exploreExpanded =
+            m.routine === 'roam' ||
+            m.personality === 'discover' ||
+            (islandRadius > 12 && Math.random() < 0.55);
+
           let pool =
             seekingWater && pondCells.length > 0
               ? pondCells
@@ -2419,67 +3135,50 @@ export class MobManager {
                   ? flowerCells
                   : m.type === 'frog' && pondCells.length > 0
                     ? pondCells
-                    : m.routine === 'graze' && m.type !== 'human' && grassCells.length > 0
+                    : m.routine === 'graze' &&
+                        m.type !== 'human' &&
+                        !exploreExpanded &&
+                        grassCells.length > 0
                       ? grassCells
                       : walkableCells;
 
           if (pool.length === 0) pool = walkableCells;
 
-          let chosen: WalkableCell | undefined;
-          for (let tries = 0; tries < 16; tries++) {
-            const candidate = pool[Math.floor(Math.random() * pool.length)];
-            if (!candidate) continue;
-            const d = Math.hypot(candidate.x - m.x, candidate.z - m.z);
-            const heightOk = Math.abs(candidate.y - m.y) <= 1.25;
-            if (!heightOk) continue;
+          const minStep =
+            m.routine === 'roam' || m.personality === 'discover'
+              ? Math.max(3.2, islandRadius * 0.3)
+              : 1.8;
+          const maxStep =
+            m.routine === 'roam' || m.personality === 'discover'
+              ? islandRadius * 2.2
+              : Math.max(6.8, islandRadius * 0.9);
 
-            // Avoid fires!
-            const nearFire = firePositions.some(
-              (fp) => Math.hypot(fp.x - candidate.x, fp.z - candidate.z) < 2.8,
-            );
-            if (nearFire && tries < 12) continue;
+          const chosen = this.findDispersedCell(m, pool, {
+            minDist: minStep,
+            maxDist: maxStep,
+            islandRadius,
+            firePositions,
+            torchPositions,
+            preferNearTorch:
+              m.routine === 'rest' ||
+              ((stormActive || season === 'winter') && m.type !== 'frog'),
+            preferOuter: exploreExpanded,
+            maxCenterRadius:
+              m.routine === 'guard'
+                ? Math.max(6.5, islandRadius * 0.88)
+                : undefined,
+          });
 
-            if (
-              (m.routine === 'rest' ||
-                ((stormActive || season === 'winter') && m.type !== 'frog')) &&
-              torchPositions.length > 0
-            ) {
-              const nearTorch = torchPositions.some(
-                (tp) => Math.hypot(tp.x - candidate.x, tp.z - candidate.z) < 4.8,
-              );
-              if (nearTorch || tries > 9) {
-                chosen = candidate;
-                break;
-              }
-            } else if (m.routine === 'guard') {
-              const r = Math.hypot(candidate.x, candidate.z);
-              if (r < 6.5 || tries > 8) {
-                chosen = candidate;
-                break;
-              }
-            } else if (m.routine === 'roam' || m.personality === 'discover') {
-              if (d >= 2.5 || tries > 8) {
-                chosen = candidate;
-                break;
-              }
-            } else if (d >= 0.8 && d <= 4.2) {
-              chosen = candidate;
-              break;
-            }
-          }
-          if (!chosen && pool.length > 0) {
-            chosen = pool[Math.floor(Math.random() * pool.length)];
-          }
           if (chosen) {
             m.targetX = chosen.x + (Math.random() - 0.5) * 0.45;
             m.targetZ = chosen.z + (Math.random() - 0.5) * 0.45;
           }
           m.idleTimer =
             m.routine === 'rest'
-              ? 3.2 + Math.random() * 2.5
+              ? 2.8 + Math.random() * 2.2
               : m.routine === 'roam' || m.personality === 'discover'
-                ? 0.35 + Math.random() * 0.9
-                : 1.4 + Math.random() * 2.2;
+                ? 0.25 + Math.random() * 0.75
+                : 0.9 + Math.random() * 1.6;
         }
       } else {
         const dist = Math.sqrt(distSq);
@@ -2490,25 +3189,63 @@ export class MobManager {
           shortestAngleDiff(m.yaw, targetYaw) * (1 - Math.exp(-9 * clampedDt));
 
         const step = Math.min(dist, m.speed * routineSpeedMult * clampedDt);
-        const nextX = m.x + nx * step;
-        const nextZ = m.z + nz * step;
-        const nextGround = getSurfaceHeight(nextX, nextZ);
+        let movedOk = false;
+        const detourAngles = [0, 0.75, -0.75, 1.45, -1.45];
 
-        if (Math.abs(nextGround - m.y) <= 1.3 && nextGround >= 0.85) {
-          m.x = nextX;
-          m.z = nextZ;
-          m.walkPhase += clampedDt * (m.speed * routineSpeedMult * 7.2);
-          if (
-            m.type === 'frog' &&
-            m.hopOffsetY === 0 &&
-            Math.random() < (stormActive ? 0.16 : 0.08)
-          ) {
-            m.hopVelY = 2.6;
+        for (let aIdx = 0; aIdx < detourAngles.length; aIdx++) {
+          const ang = detourAngles[aIdx];
+          const cosA = Math.cos(ang);
+          const sinA = Math.sin(ang);
+          const dirX = nx * cosA - nz * sinA;
+          const dirZ = nx * sinA + nz * cosA;
+          const nextX = m.x + dirX * step;
+          const nextZ = m.z + dirZ * step;
+          const nextGround = getSurfaceHeight(nextX, nextZ);
+
+          if (Math.abs(nextGround - m.y) <= 1.65 && nextGround >= 0.85) {
+            // Subtle personal-space separation so mobs don't stack on top of each other
+            let sepX = 0;
+            let sepZ = 0;
+            for (let p = 0; p < this.actors.length; p++) {
+              const other = this.actors[p];
+              if (other === m || other.type === 'bee') continue;
+              if (m.isBaby && m.parentIds.includes(other.id)) continue;
+              const pdx = nextX - other.x;
+              const pdz = nextZ - other.z;
+              const pDist = Math.hypot(pdx, pdz);
+              if (pDist > 0.01 && pDist < 0.92) {
+                const push = ((0.92 - pDist) / 0.92) * step * 0.55;
+                sepX += (pdx / pDist) * push;
+                sepZ += (pdz / pDist) * push;
+              }
+            }
+            const finalX = nextX + sepX;
+            const finalZ = nextZ + sepZ;
+            const finalGround = getSurfaceHeight(finalX, finalZ);
+            if (Math.abs(finalGround - m.y) <= 1.65 && finalGround >= 0.85) {
+              m.x = finalX;
+              m.z = finalZ;
+            } else {
+              m.x = nextX;
+              m.z = nextZ;
+            }
+            m.walkPhase += clampedDt * (m.speed * routineSpeedMult * 7.2);
+            if (
+              m.type === 'frog' &&
+              m.hopOffsetY === 0 &&
+              Math.random() < (stormActive ? 0.16 : 0.08)
+            ) {
+              m.hopVelY = 2.6;
+            }
+            movedOk = true;
+            break;
           }
-        } else {
+        }
+
+        if (!movedOk) {
           m.targetX = m.x;
           m.targetZ = m.z;
-          m.idleTimer = 0.2;
+          m.idleTimer = 0.15;
         }
       }
 

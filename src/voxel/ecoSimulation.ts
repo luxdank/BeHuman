@@ -74,6 +74,15 @@ export const HUMAN_PERSONALITY_LABELS: Record<HumanPersonality, string> = {
   conflict: 'Conflitos',
 };
 
+export type SocialRole = 'leader' | 'parent' | 'child' | 'member';
+
+export const SOCIAL_ROLE_LABELS: Record<SocialRole, string> = {
+  leader: 'Líder',
+  parent: 'Família',
+  child: 'Filho(a)',
+  member: 'Membro',
+};
+
 export interface OreCounts {
   diamantes: number;
   ouro: number;
@@ -106,6 +115,9 @@ export interface EcoMetrics {
   houseCount: number;
   fenceCount: number;
   shelteredCount: number;
+  leaderCount: number;
+  familyCount: number;
+  societyCohesion: number; // 0..100
   landCount: number;
   islandRadius: number;
   lastEvent?: string;
@@ -158,9 +170,12 @@ export function createInitialEcoState(): {
       houseCount: 0,
       fenceCount: 0,
       shelteredCount: 0,
+      leaderCount: 4,
+      familyCount: 5,
+      societyCohesion: 82,
       landCount: 380,
       islandRadius: 11,
-      statusHint: 'Primavera: humanos coletam recursos, constroem abrigos e cuidam da ilha.',
+      statusHint: 'Primavera: famílias e lideranças organizam abrigos, plantações e proteção na ilha.',
       statusTone: 'good',
       collapsed: false,
     },
@@ -216,11 +231,21 @@ export function stepEcosystem(
   let hungryCount = 0;
   let thirstyCount = 0;
   let shelteredCount = 0;
+  let leaderCount = 0;
+  let familyBoundCount = 0;
+  const familyGroups = new Set<string>();
 
   for (let i = 0; i < mobs.length; i++) {
     const m = mobs[i];
     if (m.level >= 2) evolvedCount++;
     if (m.isSheltered) shelteredCount++;
+    if (m.socialRole === 'leader') leaderCount++;
+    if (m.familyId) {
+      familyGroups.add(m.familyId);
+      if (m.partnerId || m.parentIds.length > 0 || m.childrenIds.length > 0) {
+        familyBoundCount++;
+      }
+    }
     sumEnergy += m.energy;
     sumHydration += m.hydration;
     sumHappiness += m.happiness;
@@ -254,7 +279,20 @@ export function stepEcosystem(
     else if (m.routine === 'guard') guardingCount++;
   }
 
+  const familyCount = familyGroups.size;
   const mobTotal = Math.max(1, mobs.length);
+  const familyBondRatio = mobs.length > 0 ? familyBoundCount / mobTotal : 0;
+  const societyCohesionTarget = clamp100(
+    (mobs.length > 0 ? 38 : 0) +
+      Math.min(28, leaderCount * 6.5) +
+      familyBondRatio * 34 +
+      terrain.houseCount * 3 -
+      conflictHumans * 11,
+  );
+  const societyCohesion = clamp100(
+    prev.societyCohesion +
+      (societyCohesionTarget - prev.societyCohesion) * (1 - Math.exp(-0.4 * dt)),
+  );
   const avgEnergy = mobs.length > 0 ? sumEnergy / mobTotal : 0;
   const avgHydration = mobs.length > 0 ? sumHydration / mobTotal : 0;
   const avgHappiness = mobs.length > 0 ? sumHappiness / mobTotal : 0;
@@ -343,7 +381,8 @@ export function stepEcosystem(
     restingCount * 1.8 +
     buildHumans * 2.2 +
     terrain.houseCount * 5.0 +
-    terrain.fenceCount * 2.5;
+    terrain.fenceCount * 2.5 +
+    societyCohesion * 0.14;
   const nightPressure = isNight ? 20 : 4;
   const tensionTarget = clamp100(
     nightPressure +
@@ -369,11 +408,12 @@ export function stepEcosystem(
   const calmScore = 100 - tension;
 
   const rawBalance =
-    floraScore * 0.26 +
-    waterScore * 0.22 +
-    faunaScore * 0.26 +
-    calmScore * 0.16 +
-    avgHappiness * 0.1;
+    floraScore * 0.25 +
+    waterScore * 0.21 +
+    faunaScore * 0.25 +
+    calmScore * 0.15 +
+    avgHappiness * 0.08 +
+    societyCohesion * 0.06;
 
   const balance = clamp100(
     prev.balance + (rawBalance - prev.balance) * (1 - Math.exp(-0.48 * dt)),
@@ -464,6 +504,9 @@ export function stepEcosystem(
     houseCount: terrain.houseCount,
     fenceCount: terrain.fenceCount,
     shelteredCount,
+    leaderCount,
+    familyCount,
+    societyCohesion,
     landCount: terrain.landCount,
     islandRadius: terrain.islandRadius,
     lastEvent: prev.lastEvent,
